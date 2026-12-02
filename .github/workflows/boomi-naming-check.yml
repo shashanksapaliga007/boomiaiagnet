@@ -1,0 +1,74 @@
+name: Boomi naming standards check
+
+# NOTE: no "paths:" filter on purpose. If this workflow is a required status check
+# and a PR does not touch the filtered paths, the check would never run and the PR
+# would be stuck waiting. The script itself only validates changed component files.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write   # only needed for the PR summary comment
+
+# One run per PR at a time, so quick successive pushes do not pile up duplicate runs and comments
+concurrency:
+  group: naming-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  naming-check:            # <- this job name is the required status check in branch protection
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out PR head with full history
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Validate changed Boomi components
+        id: validate
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python scripts/validate_boomi_naming.py \
+            --rules boomi-naming-conventions.yml \
+            --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --pr "#$PR_NUMBER" --run-url "$RUN_URL" \
+            --out-dir naming-report
+
+      - name: Upload report as workflow artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: naming-report
+          path: naming-report/
+          retention-days: 30
+
+      - name: Comment summary on the PR
+        if: always() && steps.validate.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: gh pr comment "$PR_NUMBER" --body-file naming-report/summary.md --edit-last --create-if-none
+
+      # Fail the job (and so block the merge) on any error, or if the validator itself failed.
+      # Warnings only: the job passes and the merge is allowed.
+      - name: Block merge if errors were found
+        if: always() && (steps.validate.outcome != 'success' || steps.validate.outputs.errors != '0')
+        run: |
+          echo "::error::Boomi naming standards check failed. See the PR comment and download the Excel report from the workflow artifacts."
+          exit 1

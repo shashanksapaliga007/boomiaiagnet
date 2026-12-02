@@ -1,0 +1,237 @@
+# =============================================================================
+# boomi-naming-conventions.yml
+# Naming rules for Boomi components, read by the AI review agent on every PR.
+# Style: ALL UPPERCASE, words separated only by a hyphen (-).
+# Sample structure: all prefixes, codes, and patterns below are illustrative.
+# Replace them with your organization's standards.
+# =============================================================================
+
+version: "1.1"
+owner: "Shashank S. Sapaliga"
+last_reviewed: "2026-11-30"
+
+# Naming style applied to every component name
+naming_style:
+  case: UPPERCASE
+  separator: "-"
+  allow_underscore: false
+  note: "Multi-word values inside one token are written as a single run-together word (for example BOOKLETPDF) because the hyphen is reserved as the token separator."
+
+# -----------------------------------------------------------------------------
+# 1. Agent settings: which files to check and how to identify a component
+#    NOTE: confirm the attribute names below against a real exported component
+#    XML from your repo; they can differ by export method and Boomi version.
+# -----------------------------------------------------------------------------
+agent:
+  scope:
+    include_paths:
+      - "boomi-build/**/*.xml"
+    exclude_paths:
+      - "**/archive/**"
+      - "**/deprecated/**"
+    change_types: [added, modified, renamed]   # ignore deleted files
+  identify_component:
+    root_element: "bns:Component"
+    name_attribute: "name"
+    type_attribute: "type"
+    subtype_attribute: "subType"
+    folder_attribute: "folderFullPath"
+  validation_order:
+    - deterministic        # regex and rule checks first (fast, repeatable)
+    - semantic             # LLM review of meaning: is the name descriptive?
+  default_severity: error  # error | warning | info
+  report:
+    format: "pr_review_comments"   # one comment per violating file
+    include_suggested_name: true
+    include_rule_id: true
+    block_merge_on: [error]
+
+# -----------------------------------------------------------------------------
+# 2. Reusable tokens used to build the patterns below (all uppercase)
+# -----------------------------------------------------------------------------
+tokens:
+  process_type:
+    description: "Type of process, either main or sub"
+    allowed_values: [MAIN, SUB]
+  domain:
+    description: "Business domain code (not used by the current patterns; kept for future use)"
+    allowed_values: [PUB, FIN, HR, SCM, CRM]
+  system:
+    description: "Source or target system name, uppercase"
+    regex: '[A-Z][A-Z0-9]*'
+  system_type:
+    description: "Connector or system type, uppercase (for example SFTP, AWSS3)"
+    regex: '[A-Z][A-Z0-9]*'
+  entity:
+    description: "Business object being moved, uppercase, single word"
+    regex: '[A-Z][A-Z0-9]*'
+  action:
+    description: "Verb describing the operation"
+    allowed_values: [GET, LIST, POST, CREATE, UPDATE, UPSERT, DELETE, QUERY, MOVE, PUT, UPLOAD, EXTRACT]
+  format:
+    description: "Data format of a profile"
+    allowed_values: [JSON, XML, CSV, DB, EDI]
+
+# -----------------------------------------------------------------------------
+# 3. Global rules (apply to every component name)
+# -----------------------------------------------------------------------------
+global_rules:
+  - id: G001
+    description: "Only uppercase letters, digits, and hyphens (no lowercase, no underscores, no spaces)"
+    regex: '^[A-Z0-9-]+$'
+    severity: error
+  - id: G002
+    description: "Maximum length 80 characters"
+    max_length: 80
+    severity: error
+  - id: G003
+    description: "No placeholder or throwaway words"
+    disallowed_words: [COPY, TEST, TEMP, TMP, NEW, FINAL, OLD, BACKUP, UNTITLED]
+    case_sensitive: false
+    severity: error
+  - id: G004
+    description: "No version numbers or developer names in component names"
+    disallowed_patterns:
+      - '-V\d+$'
+      - '-(JOHN|JANE|DEV1)$'
+    severity: warning
+  - id: G005
+    description: "No leading or trailing hyphens, no double hyphens"
+    disallowed_patterns:
+      - '^-|-$'
+      - '--'
+    severity: error
+
+# -----------------------------------------------------------------------------
+# 4. Component-specific rules
+#    match: how the agent decides which rule applies (XML type/subType)
+#    pattern: human-readable template; the validator builds a regex from tokens
+# -----------------------------------------------------------------------------
+components:
+
+  process:
+    match: { type: "process" }
+    # Parent processes and subprocesses share the same folder, so the name prefix
+    # (MAIN or SUB) selects which rule applies.
+    rules:
+      - id: P001
+        description: "Main (top-level) process"
+        applies_when: { name_starts_with: "MAIN-" }
+        pattern: "{process_type}-{system}-{system}-{entity}"
+        example: "MAIN-CURRAN-AWSS3-BOOKLETARCHIVE"
+        severity: error
+      - id: P002
+        description: "Subprocess"
+        applies_when: { name_starts_with: "SUB-" }
+        pattern: "{process_type}-{action}-{entity}"
+        example: "SUB-UPLOAD-BOOKLETPDF"
+        severity: error
+      - id: P003
+        description: "Process name must start with MAIN- or SUB-"
+        regex: '^(MAIN|SUB)-'
+        severity: error
+      - id: P004
+        description: "Prefix must agree with how the process is actually used"
+        check: "A SUB- process is called by another process; a MAIN- process is not"
+        severity: warning
+        # VERIFY the start-shape element names against exported XML before
+        # relying on an XML-based check; the semantic review can cover it.
+
+  connection:
+    match: { type: "connector-settings" }
+    rules:
+      - id: C001
+        pattern: "{system_type}-{system}-CONNECTION"
+        example: "SFTP-CURRAN-CONNECTION"
+        severity: error
+        notes: "Do not put environment names in connections; use environment extensions."
+
+  operation:
+    match: { type: "connector-action" }
+    rules:
+      - id: O001
+        pattern: "{system_type}-{action}-{entity}-OPERATION"
+        example: "SFTP-GET-ARCHIVEZIP-OPERATION"
+        severity: error
+
+  map:
+    match: { type: "transform.map" }
+    rules:
+      - id: M001
+        pattern: "{system_type}-{system_type}-{entity}-MAP"
+        example: "SFTP-AWSS3-BOOKLETMETADATA-MAP"
+        severity: error
+
+  map_function:
+    match: { type: "transform.function" }
+    rules:
+      - id: F001
+        pattern: "FN-{action}-{entity}"
+        example: "FN-EXTRACT-CONFERENCENUMBER"
+        severity: warning
+
+  profile:
+    match: { type: "profile.*" }       # profile.xml, profile.json, profile.flatfile, ...
+    rules:
+      - id: R001
+        pattern: "{system_type}-{entity}-{format}-PROFILE"
+        example: "AWSS3-BOOKLETMETADATA-JSON-PROFILE"
+        severity: error
+
+  process_property:
+    match: { type: "processproperty" }
+    rules:
+      - id: PP001
+        pattern: "{system}-PROCESSPROPERTY"
+        example: "LMS-PROCESSPROPERTY"
+        severity: warning
+
+  cross_reference:
+    match: { type: "crossref" }
+    rules:
+      - id: X001
+        pattern: "XREF-{system}-{system}-{entity}"
+        example: "XREF-CURRAN-AWSS3-CONFERENCECODE"
+        severity: warning
+
+# -----------------------------------------------------------------------------
+# 5. Folder rules (only the component type to folder check; no path pattern)
+#    Main processes and subprocesses both live in the Processes folder.
+# -----------------------------------------------------------------------------
+folder_rules:
+  - id: FD001
+    description: "Component type must match its category folder, using the last segment of folderFullPath. No full folder path pattern is enforced."
+    category_to_type:
+      Processes: [process]
+      Connections: [connector-settings]
+      Operations: [connector-action]
+      Maps: [transform.map, transform.function]
+      Profiles: ["profile.*"]
+      Properties: [processproperty]
+    severity: warning
+
+# -----------------------------------------------------------------------------
+# 6. Semantic checks (handled by the LLM, not by regex)
+# -----------------------------------------------------------------------------
+semantic_rules:
+  - id: S001
+    description: "The {entity} part must describe the business object actually handled by the component"
+    severity: warning
+  - id: S002
+    description: "The {action} must match what the component really does (for example, an operation named GET must not send data)"
+    severity: warning
+  - id: S003
+    description: "Source and target systems in the name must match the connectors used inside the process"
+    severity: warning
+
+# -----------------------------------------------------------------------------
+# 7. Exceptions
+# -----------------------------------------------------------------------------
+exceptions:
+  - component_name: "Legacy_Order_Sync"
+    skip_rules: [G001, P001, P003]
+    reason: "Pre-standard component, scheduled for rename in Q1"
+    expires: "2027-03-31"
+  - path_glob: "components/vendor_packs/**"
+    skip_all: true
+    reason: "Vendor-supplied components"
